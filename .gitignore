@@ -1,0 +1,40 @@
+.env
+.env.local
+backend/target/
+agent/__pycache__/
+agent/node_id.txt
+agent/agent.log
+*.class
+
+# Environment files and secrets
+.env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
+venv/
+.venv/
+
+# Python generated files
+__pycache__/
+*.pyc
+*.pyo
+
+# Build files
+target/
+dist/
+build/
+
+# Logs and temporary files
+*.log
+.cache/
+.pytest_cache/
+
+# IDE files
+.vscode/
+.idea/
+
+# OS files
+.DS_Store
+Thumbs.db

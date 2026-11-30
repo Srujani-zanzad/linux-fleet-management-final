@@ -1,0 +1,370 @@
+# ==============================================================================
+# Docker Compose Configuration for Fleet Management System
+# ==============================================================================
+# This file orchestrates all services needed for the complete fleet management
+# system including the backend API, database, monitoring (Prometheus), 
+# visualization (Grafana), and the fleet agent.
+#
+# ARCHITECTURE OVERVIEW:
+# - PostgreSQL: Persistent data storage for nodes and metrics
+# - Spring Boot Backend: REST API for fleet management (Java)
+# - Fleet Agent: Monitoring client collecting system metrics (Python)
+# - Prometheus: Time-series metrics database for monitoring
+# - Grafana: Visualization and dashboarding UI
+#
+# QUICK START:
+#   docker-compose up --build
+#
+# SERVICES WILL BE AVAILABLE AT:
+#   Backend API:  http://localhost:8080
+#   Prometheus:   http://localhost:9090
+#   Grafana:      http://localhost:3000 (admin / admin123)
+#   PostgreSQL:   localhost:5432 (fleetdb / fleetuser / fleetpass)
+#
+# STOP ALL SERVICES:
+#   docker-compose down
+#
+# VIEW LOGS:
+#   docker-compose logs -f backend
+#   docker-compose logs -f agent
+#
+# ==============================================================================
+
+version: '3.8'
+
+
+# ==============================================================================
+# SERVICES
+# ==============================================================================
+services:
+
+  # ============================================================================
+  # PostgreSQL Database
+  # ============================================================================
+  # Persistent data storage for nodes, metrics, and system state.
+  # Uses Alpine Linux variant for small image size (~80MB).
+  postgres:
+    image: postgres:15-alpine
+    container_name: fleet-postgres
+    
+    # Database initialization environment variables
+    # These are only used on first container creation
+    environment:
+      # Name of the default database to create
+      POSTGRES_DB: ${POSTGRES_DB}
+      
+      # Root user for PostgreSQL database
+      POSTGRES_USER: ${POSTGRES_USER}
+      
+      # Password for the root user (NOT secure; for demo only)
+      # In production, use Docker secrets or environment files
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    
+    # Volume for persistent data storage
+    # Ensures data survives container restarts/recreation
+    # postgres_data: named volume defined at bottom of file
+    # /var/lib/postgresql/data: PostgreSQL data directory inside container
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    
+    # Port mapping: host:container
+    # PostgreSQL in container listens on 5432
+    # Exposed to host on 5432 for local client connections
+    ports:
+      - "5432:5432"
+
+    networks:
+      - fleet-network
+    
+    # Health check: verify PostgreSQL is ready before other services connect
+    # Runs pg_isready command to test database connectivity
+    # Docker-Compose uses this to determine service readiness
+    # Prevents race conditions (backend trying to connect before DB is ready)
+    healthcheck:
+      # Command to test if PostgreSQL is responding
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      # How often to run the health check
+      interval: 10s
+      # Timeout for each check attempt
+      timeout: 5s
+      # Number of consecutive failures before marking as unhealthy
+      retries: 5
+
+  # ============================================================================
+  # Spring Boot Backend API
+  # ============================================================================
+  # REST API server for fleet management operations.
+  # Receives heartbeats from agents, stores metrics, serves API requests.
+  backend:
+    # Build from Dockerfile in ./backend directory
+    # Docker will run: docker build -t fleet-backend ./backend
+    build: ./backend
+    container_name: fleet-backend
+    
+    # Load environment variables from .env file
+    env_file:
+      - .env
+    
+    # Port mapping for API access
+    # Tomcat inside container listens on 8080
+    # Users and agents access at http://localhost:8080
+    ports:
+      - "8080:8080"
+    
+    # Service dependencies: wait for postgres before starting backend
+    # condition: service_healthy means wait for health check to pass
+    # Prevents "connection refused" errors on startup
+    depends_on:
+      postgres:
+        condition: service_healthy
+    
+    # Spring Boot configuration via environment variables
+    # These override settings in application.properties
+    environment:
+      # PostgreSQL connection string
+      # jdbc:postgresql://postgres:5432/fleetdb
+      #   - postgres: Docker Compose service name (auto-resolved to container IP)
+      #   - 5432: PostgreSQL port
+      #   - ${POSTGRES_DB}: database name from .env
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/fleetdb
+      
+      # Database user credentials
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+      
+      # API Key for authentication
+      FLEET_API_KEY: ${FLEET_API_KEY}
+      
+      # Agent package for SSH onboarding (mounted below)
+      FLEET_AGENT_DIRECTORY: /agent
+      # URL agents should use to reach this backend on the Docker network
+      FLEET_AGENT_SERVER_URL: http://backend:8080
+      
+      # Optional: JVM memory settings for container
+      # JAVA_OPTS: "-Xmx512m -Xms256m"
+    
+    volumes:
+      # Agent sources uploaded to remote nodes during onboarding
+      - ./agent:/agent:ro
+    
+    # Connect to custom network for inter-service communication
+    networks:
+      - fleet-network
+
+  # ============================================================================
+  # Frontend Dashboard
+  # ============================================================================
+  # React/Vite dashboard served through nginx for the fleet management UI.
+  frontend:
+    build: ./frontend
+    container_name: fleet-frontend
+
+    ports:
+      - "3001:80"
+
+    depends_on:
+      - backend
+
+    networks:
+      - fleet-network
+
+  # ============================================================================
+  # Prometheus Monitoring
+  # ============================================================================
+  # Time-series metrics database that scrapes metrics from the backend.
+  # Stores historical metrics data for analysis and alerting.
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: fleet-prometheus
+    
+    # Mount Prometheus configuration from host
+    # ./monitoring/prometheus.yml: config file on host machine
+    # /etc/prometheus/prometheus.yml: where Prometheus expects it in container
+    # Read-only flag (:ro) prevents container from modifying the file
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alert_rules.yml:/etc/prometheus/alert_rules.yml:ro
+    
+    # Prometheus UI accessible on localhost:9090
+    # Query metrics, view targets, check health
+    ports:
+      - "9090:9090"
+    
+    # Wait for backend to be available before starting
+    # Prometheus will immediately try to scrape metrics from backend
+    depends_on:
+      - backend
+    
+    # Connect to fleet network for accessing backend and agent
+    networks:
+      - fleet-network
+
+  # ============================================================================
+  # Grafana Visualization
+  # ============================================================================
+  # Dashboarding and visualization UI for Prometheus metrics.
+  # Creates charts, graphs, and alerts from time-series data.
+  grafana:
+    image: grafana/grafana:latest
+    container_name: fleet-grafana
+    
+    # Grafana web UI on port 3000
+    # Access at http://localhost:3000
+    ports:
+      - "3000:3000"
+    
+    # Grafana configuration via environment variables
+    environment:
+      # Default admin credentials (change in production!)
+      # Username: ${GRAFANA_ADMIN_USER}
+      # Password: ${GRAFANA_ADMIN_PASSWORD}
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    
+    # Volumes for persistent data and auto-provisioning
+    volumes:
+      # Grafana data directory: dashboards, user settings, etc.
+      # Persists across container restarts
+      - grafana_data:/var/lib/grafana
+      
+      # Provisioning directory: auto-configures datasources, dashboards, notifiers
+      # Grafana reads this on startup and applies configurations
+      # Allows infrastructure-as-code approach to Grafana configuration
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+    
+    # Wait for Prometheus before starting
+    # Grafana will try to load Prometheus datasource on startup
+    depends_on:
+      - prometheus
+    
+    # Connect to fleet network
+    networks:
+      - fleet-network
+
+  # ============================================================================
+  # Fleet Management Agent
+  # ============================================================================
+  # Python agent that runs on monitored nodes.
+  # Periodically sends heartbeats and system metrics to the backend.
+  # In production, this would run on each Linux node to monitor.
+  # Here we run it in a container as an example.
+  agent:
+    # Build from Dockerfile in ./agent directory
+    build: ./agent
+    container_name: fleet-agent-1
+    
+    # Agent configuration
+    # These override default values in config.py
+    env_file:
+      - .env
+      
+    environment:
+      # Backend URL from agent's perspective
+      # http://backend:8080 uses Docker Compose service name
+      # Agent will POST heartbeats and metrics to this URL
+      SERVER_URL: http://backend:8080
+      
+      # API Key for authentication with backend
+      FLEET_API_KEY: ${FLEET_API_KEY}
+      
+      # Optional: log level configuration
+      # LOG_LEVEL: DEBUG
+    
+    # Wait for backend to be healthy before starting agent
+    # Prevents connection errors on startup
+    depends_on:
+      - backend
+      
+    # Mount persistent data volume for agent
+    volumes:
+      - fleet_agent_data:/var/lib/fleet-agent
+    
+    # Connect to fleet network for reaching backend
+    networks:
+      - fleet-network
+
+  # ============================================================================
+  # Demo SSH Nodes (local onboarding only)
+  # ============================================================================
+  # Simulated remote Linux hosts with sshd + python3 so the Onboard Node
+  # flow can be exercised without real external servers.
+  # Reachable from the backend as demo-node-N:22 on fleet-network.
+  # Also mapped to host ports 2201–2203 for manual SSH checks.
+  # Images are for local docker-compose only — do not push them.
+
+  demo-node-1:
+    build:
+      context: ./demo-nodes
+      args:
+        FLEET_DEMO_SSH_PASSWORD: ${FLEET_DEMO_SSH_PASSWORD}
+    container_name: fleet-demo-node-1
+    hostname: demo-node-1
+    ports:
+      - "2201:22"
+    networks:
+      - fleet-network
+    volumes:
+      - demo_node_1_agent_data:/var/lib/fleet-agent
+
+  demo-node-2:
+    build:
+      context: ./demo-nodes
+      args:
+        FLEET_DEMO_SSH_PASSWORD: ${FLEET_DEMO_SSH_PASSWORD}
+    container_name: fleet-demo-node-2
+    hostname: demo-node-2
+    ports:
+      - "2202:22"
+    networks:
+      - fleet-network
+    volumes:
+      - demo_node_2_agent_data:/var/lib/fleet-agent
+
+  demo-node-3:
+    build:
+      context: ./demo-nodes
+      args:
+        FLEET_DEMO_SSH_PASSWORD: ${FLEET_DEMO_SSH_PASSWORD}
+    container_name: fleet-demo-node-3
+    hostname: demo-node-3
+    ports:
+      - "2203:22"
+    networks:
+      - fleet-network
+    volumes:
+      - demo_node_3_agent_data:/var/lib/fleet-agent
+
+# ==============================================================================
+# NAMED VOLUMES
+# ==============================================================================
+# Persistent storage that survives container destruction
+volumes:
+  # PostgreSQL data: database files, tables, indexes
+  # Allows database to persist across docker-compose down/up cycles
+  postgres_data:
+    driver: local
+  
+  # Grafana data: dashboards, user settings, preferences
+  # Allows custom dashboards and settings to persist
+  grafana_data:
+    driver: local
+
+  # Fleet Agent data: node ID, logs
+  fleet_agent_data:
+    driver: local
+  demo_node_1_agent_data:
+    driver: local
+  demo_node_2_agent_data:
+    driver: local
+  demo_node_3_agent_data:
+    driver: local
+
+# ==============================================================================
+# CUSTOM NETWORKS
+# ==============================================================================
+# Isolated network for inter-container communication
+# Services can reach each other by service name (e.g., postgres, backend)
+networks:
+  fleet-network:
+    driver: bridge

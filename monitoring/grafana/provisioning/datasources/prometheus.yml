@@ -1,0 +1,63 @@
+# ==============================================================================
+# Grafana Datasource Provisioning Configuration
+# ==============================================================================
+# This file automatically configures Grafana datasources at startup.
+# 
+# Provisioning allows you to define datasources in code (version control)
+# instead of manually clicking through the Grafana UI. This ensures:
+# - Reproducible environments (same config across dev/staging/prod)
+# - Faster deployment (no manual steps)
+# - Easy disaster recovery (recreate from version control)
+#
+# When Grafana starts, it reads this file and automatically creates/updates
+# the Prometheus datasource, making it available immediately for building dashboards.
+#
+# Location: Mount this file in Docker as:
+#   -v ./monitoring/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources
+# ==============================================================================
+
+# Provisioning API version (required, must be 1)
+apiVersion: 1
+
+# List of datasources to provision
+datasources:
+  
+  # ============================================================================
+  # Prometheus Datasource Configuration
+  # ============================================================================
+  - name: Prometheus
+    uid: prometheus
+    
+    # Datasource type: prometheus (others: graphite, influxdb, mysql, etc.)
+    # Tells Grafana which driver to use for querying this data source
+    type: prometheus
+    
+    # Access mode: how Grafana communicates with the datasource
+    # proxy: Grafana server (backend) fetches metrics from Prometheus
+    #        Browser makes requests to Grafana, Grafana proxies to Prometheus
+    #        Advantages: more secure (Prometheus not exposed to browser), 
+    #                    handles auth at Grafana level, works across networks
+    # direct: Browser directly queries Prometheus server
+    #         Requires Prometheus to be accessible from client browser
+    #         Not recommended for production (security risk)
+    access: proxy
+    
+    # URL where Prometheus is accessible from Grafana's perspective
+    # "http://prometheus:9090" uses Docker Compose service name 'prometheus'
+    # In Docker Compose, services are discoverable by hostname = service name
+    # - Locally: http://localhost:9090
+    # - Kubernetes: http://prometheus.monitoring.svc.cluster.local:9090
+    # - Remote: http://prometheus.example.com:9090
+    url: http://prometheus:9090
+    
+    # Make this the default datasource for new panels and dashboards
+    # When creating a new visualization, this datasource is pre-selected
+    # Useful when you have multiple datasources but one is primary
+    # (e.g., if you had both Prometheus and InfluxDB, you'd set one as default)
+    isDefault: true
+    
+    # Allow users to edit this datasource in the Grafana UI
+    # false: datasource is locked (read-only), can't be edited via UI
+    # true: datasource can be modified through the web interface
+    # Set to false in production if using infrastructure-as-code to prevent manual changes
+    editable: true

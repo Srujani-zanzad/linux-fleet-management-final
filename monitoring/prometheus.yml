@@ -1,0 +1,88 @@
+# ==============================================================================
+# Prometheus Configuration
+# ==============================================================================
+# This configuration file tells Prometheus which services to monitor and how
+# often to collect metrics from them.
+#
+# Prometheus will:
+# 1. Scrape metrics from the Fleet Backend every 15 seconds
+# 2. Evaluate alerting rules every 15 seconds
+# 3. Store time-series data for monitoring and alerting
+#
+# Usage: docker run -v prometheus.yml:/etc/prometheus/prometheus.yml prom/prometheus
+# ==============================================================================
+
+# Global settings applied to all scrape jobs unless overridden
+global:
+  # How often Prometheus collects metrics from monitored targets
+  # Lower values = more frequent data collection, but higher load on both
+  # Prometheus and the monitored services
+  # Typical range: 5s (high-frequency monitoring) to 60s (low-frequency)
+  # 15s is a good balance for most applications
+  scrape_interval: 15s
+
+  # How often Prometheus evaluates alerting rules
+  # If an alert condition is true, Prometheus checks it this frequently
+  # Usually same as scrape_interval
+  evaluation_interval: 15s
+
+  # Optional: labels added to all metrics from all targets
+  # Useful for identifying the environment or cluster
+  # external_labels:
+  #   environment: 'production'
+  #   datacenter: 'us-east-1'
+
+rule_files:
+  - "/etc/prometheus/alert_rules.yml"
+
+# Scrape configurations: define which services Prometheus monitors
+scrape_configs:
+
+  # ============================================================================
+  # Fleet Management Backend (Spring Boot Application)
+  # ============================================================================
+  - job_name: 'fleet-backend'
+    
+    # The HTTP path where metrics are exposed
+    # Spring Boot Actuator exposes Prometheus-formatted metrics at this endpoint
+    # The backend will respond with metrics like:
+    #   http_requests_total{method="GET",status="200"} 1234
+    #   jvm_memory_used_bytes{area="heap"} 536870912
+    # Prometheus collects these and stores them in its time-series database
+    metrics_path: '/actuator/prometheus'
+    
+    # List of targets (services) to scrape for this job
+    static_configs:
+      # Target hostname and port
+      # 'backend:8080' refers to the Docker Compose service named 'backend'
+      # In Docker Compose, services are accessible by their service name
+      # If running locally: use 'localhost:8080'
+      # If running in Kubernetes: use 'fleet-backend.default.svc.cluster.local:8080'
+      - targets: ['backend:8080']
+        
+        # Labels are metadata attached to all metrics from this target
+        # Used for filtering and grouping metrics in Prometheus queries
+        # Example Prometheus query using these labels:
+        #   rate(http_requests_total{application="fleet-management-backend"}[5m])
+        # Labels help distinguish between different applications/environments
+        labels:
+          application: 'fleet-management-backend'
+          service_type: 'rest-api'
+          environment: 'production'
+
+  # ============================================================================
+  # Prometheus Self-Monitoring
+  # ============================================================================
+  # Prometheus also exports its own metrics (internal state, scrape duration, etc.)
+  # This allows monitoring Prometheus itself and alerting on its health
+  - job_name: 'prometheus'
+    
+    # Prometheus exposes metrics on its built-in HTTP server
+    static_configs:
+      # localhost:9090 is the default Prometheus web UI and metrics endpoint
+      # In Docker Compose, this would be 'prometheus:9090'
+      - targets: ['localhost:9090']
+        
+        labels:
+          application: 'prometheus'
+          service_type: 'monitoring'

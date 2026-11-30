@@ -1,0 +1,18 @@
+# ==============================================================================
+# Fleet Agent Python Dependencies
+# ==============================================================================
+# Install dependencies by running:
+#   pip install -r requirements.txt
+# ==============================================================================
+
+# HTTP client library for making REST API calls to the backend
+# Used for sending heartbeats and metrics to the Spring Boot server
+requests==2.32.3
+
+# System utilities for monitoring CPU, memory, disk, and other system metrics
+# Used to collect performance data from the Linux system
+psutil==6.0.0
+
+# Job scheduling library for running periodic tasks
+# Used to schedule heartbeat and metrics collection at regular intervals
+schedule==1.2.2
